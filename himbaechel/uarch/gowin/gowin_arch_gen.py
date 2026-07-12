@@ -79,6 +79,7 @@ MIPIOBUF_Z  = 301
 MIPIIBUF_Z  = 302
 
 DLLDLY_Z    = 303 # : 305 reserve for 2 DLLDLYs
+DQS_Z       = 305
 
 PINCFG_Z    = 400
 ADC_Z       = 401
@@ -653,6 +654,9 @@ def create_extra_funcs(tt: TileType, db: chipdb, x: int, y: int):
     if (y, x) not in db.extra_func:
         return
     for func, desc in db.extra_func[(y, x)].items():
+        if func == 'dqs_site':
+            create_dqs_bel(tt, db, desc)
+            continue
         if func == 'osc':
             osc_type = desc['type']
             portmap = db[y, x].bels[osc_type].portmap
@@ -859,6 +863,85 @@ def create_extra_funcs(tt: TileType, db: chipdb, x: int, y: int):
                 tt.create_wire('VCC', 'VCC', const_value = 'VCC')
                 gnd = tt.create_bel('VCC', 'VCC', z = VCC_Z)
                 tt.add_bel_pin(gnd, "V", "VCC", PinType.OUTPUT)
+
+
+DQS_INPUT_PORTS = {
+    'DQSIN': 1,
+    'DLLSTEP': 8,
+    'WSTEP': 8,
+    'READ': 4,
+    'RLOADN': 1,
+    'RMOVE': 1,
+    'RDIR': 1,
+    'WLOADN': 1,
+    'WMOVE': 1,
+    'WDIR': 1,
+    'HOLD': 1,
+    'RCLKSEL': 3,
+    'PCLK': 1,
+    'FCLK': 1,
+    'RESET': 1,
+}
+
+DQS_OUTPUT_PORTS = {
+    'DQSR90': 1,
+    'DQSW0': 1,
+    'DQSW270': 1,
+    'RPOINT': 3,
+    'WPOINT': 3,
+    'RVALID': 1,
+    'RBURST': 1,
+    'RFLAG': 1,
+    'WFLAG': 1,
+}
+
+
+def dqs_pin_names(port, width):
+    if width == 1:
+        return [port]
+    return [f'{port}{index}' for index in range(width)]
+
+
+def dqs_wire_type(port, is_output):
+    if port in {'PCLK', 'FCLK'}:
+        return 'DQS_CLK_I'
+    if port == 'DLLSTEP':
+        return 'DQS_DLL_I'
+    if port in {'DQSR90', 'DQSW0', 'DQSW270'}:
+        return 'DQS_CLK_O'
+    if port in {'RPOINT', 'WPOINT'}:
+        return 'DQS_POINTER_O'
+    return 'DQS_O' if is_output else 'DQS_I'
+
+
+def create_dqs_bel(tt: TileType, db: chipdb.Device, site_key: str):
+    site = db.dqs_sites[site_key]
+    dqs = tt.create_bel('DQS', 'DQS', z=DQS_Z)
+    iob_wire = db[site.dqs_tile].bels['IOBA'].portmap['O']
+    for port, width in DQS_INPUT_PORTS.items():
+        for pin in dqs_pin_names(port, width):
+            if port == 'DQSIN':
+                if not tt.has_wire(iob_wire):
+                    raise ValueError(f'DQS input wire is absent at {site.dqs_tile}')
+                wire = iob_wire
+            else:
+                wire = f'DQS_{pin}'
+                tt.create_wire(wire, dqs_wire_type(port, False))
+            tt.add_bel_pin(dqs, pin, wire, PinType.INPUT)
+    for port, width in DQS_OUTPUT_PORTS.items():
+        for pin in dqs_pin_names(port, width):
+            wire = f'DQS_{pin}'
+            tt.create_wire(wire, dqs_wire_type(port, True))
+            tt.add_bel_pin(dqs, pin, wire, PinType.OUTPUT)
+
+
+def specialize_dqs_tiles(db: chipdb.Device):
+    """Use the existing extra-function mechanism to avoid tile-type cloning."""
+    for site_key, site in db.dqs_sites.items():
+        funcs = db.extra_func.setdefault(site.dqs_tile, {})
+        if 'dqs_site' in funcs and funcs['dqs_site'] != site_key:
+            raise ValueError(f'multiple DQS resources assigned to {site.dqs_tile}')
+        funcs['dqs_site'] = site_key
 
 
 def set_wire_flags(tt: TileType, tdesc: TypeDesc):
@@ -1802,12 +1885,19 @@ def main():
     parser = argparse.ArgumentParser(description='Make Gowin BBA')
     parser.add_argument('-d', '--device', required=True)
     parser.add_argument('-o', '--output', default="out.bba")
+    parser.add_argument('--db', help='optional chip database path')
 
     args = parser.parse_args()
 
     device = args.device
-    with importlib.resources.as_file(importlib.resources.files("apycula").joinpath(f"{device}.msgpack.xz")) as chipdb_path:
-        db = load_chipdb(chipdb_path)
+    if args.db:
+        db = load_chipdb(args.db)
+    else:
+        resource = importlib.resources.files("apycula").joinpath(
+            f"{device}.msgpack.xz"
+        )
+        with importlib.resources.as_file(resource) as chipdb_path:
+            db = load_chipdb(chipdb_path)
 
     chip_flags = 0;
     # XXX compatibility
@@ -1873,6 +1963,7 @@ def main():
     # If Apicula does not specify a special location for the global GND and VCC
     # sources, place them at X0Y0.
     check_place_VCC_GND(db)
+    specialize_dqs_tiles(db)
 
     # Setup tile grid
     for x in range(X):
