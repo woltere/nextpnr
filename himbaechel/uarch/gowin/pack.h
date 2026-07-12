@@ -97,6 +97,7 @@ struct GowinPacker
     void reconnect_ides_outs(CellInfo *ci);
     void pack_ides_iol(CellInfo &ci, std::vector<IdString> &nets_to_remove);
     void check_dqs_clock(CellInfo &ci, IdString clock_pin);
+    void check_dqs_pointers(CellInfo &ci);
 
     // 16 SERDES
     void check_io16_placement(CellInfo &ci, Loc main_loc, Loc aux_off, int diff);

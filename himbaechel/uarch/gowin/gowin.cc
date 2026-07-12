@@ -695,6 +695,29 @@ void GowinImpl::check_dqs_routes() const
                 }
             }
         }
+
+        for (const std::pair<const char *, const char *> &pointer :
+             {std::make_pair("RPOINT", "RADDR"), std::make_pair("WPOINT", "WADDR")}) {
+            for (int index = 0; index < 3; ++index) {
+                IdString source_pin = ctx->idf("%s%d", pointer.first, index);
+                IdString sink_pin = ctx->idf("%s%d", pointer.second, index);
+                const NetInfo *pointer_net = dqs->getPort(source_pin);
+                if (pointer_net == nullptr)
+                    continue;
+                WireId pointer_wire = ctx->getBelPinWire(dqs->bel, source_pin);
+                for (const PortRef &user : pointer_net->users) {
+                    if (user.port != sink_pin)
+                        continue;
+                    WireId sink_wire = ctx->getNetinfoSinkWire(pointer_net, user, 0);
+                    if (pointer_wire == WireId() || sink_wire != pointer_wire ||
+                        pointer_net->wires.count(pointer_wire) != 1 ||
+                        pointer_net->wires.at(pointer_wire).pip != PipId()) {
+                        log_error("DQS pointer net %s must use the fixed %s-to-%s byte-lane connection.\n",
+                                  ctx->nameOf(pointer_net), source_pin.c_str(ctx), sink_pin.c_str(ctx));
+                    }
+                }
+            }
+        }
     }
 }
 

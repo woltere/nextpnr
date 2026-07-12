@@ -264,6 +264,30 @@ void GowinPacker::check_dqs_clock(CellInfo &ci, IdString clock_pin)
     }
 }
 
+void GowinPacker::check_dqs_pointers(CellInfo &ci)
+{
+    for (const std::pair<const char *, const char *> &pointer :
+         {std::make_pair("RADDR", "RPOINT"), std::make_pair("WADDR", "WPOINT")}) {
+        for (int index = 0; index < 3; ++index) {
+            IdString sink_pin = ctx->idf("%s%d", pointer.first, index);
+            IdString source_pin = ctx->idf("%s%d", pointer.second, index);
+            NetInfo *pointer_net = ci.getPort(sink_pin);
+            if (pointer_net == nullptr || pointer_net->driver.cell == nullptr ||
+                pointer_net->driver.cell->type != id_DQS || pointer_net->driver.port != source_pin) {
+                log_error("%s of %s must be driven by the matching output of a DQS cell.\n", sink_pin.c_str(ctx),
+                          ctx->nameOf(&ci));
+            }
+            CellInfo *dqs = pointer_net->driver.cell;
+            WireId source_wire = ctx->getBelPinWire(dqs->bel, source_pin);
+            WireId sink_wire = ctx->getBelPinWire(ci.bel, sink_pin);
+            if (source_wire == WireId() || sink_wire == WireId() || source_wire != sink_wire) {
+                log_error("%s %s at %s is outside the pointer lane of DQS %s at %s.\n", ci.type.c_str(ctx),
+                          ctx->nameOf(&ci), ctx->nameOfBel(ci.bel), ctx->nameOf(dqs), ctx->nameOfBel(dqs->bel));
+            }
+        }
+    }
+}
+
 CellInfo *GowinPacker::create_aux_iologic_cell(CellInfo &ci, IdString mode, bool io16, int idx)
 {
     if (ci.type.in(id_ODDR, id_ODDRC, id_OSER4, id_IDDR, id_IDDRC, id_IDES4, id_IOLOGICI_EMPTY, id_IOLOGICO_EMPTY)) {
@@ -661,6 +685,8 @@ void GowinPacker::pack_iologic(void)
         if (!(is_iologici(&ci) || is_iologico(&ci))) {
             continue;
         }
+        if (ci.type.in(id_OSER8_MEM, id_IDES8_MEM))
+            gwu.remove_brackets(&ci);
         if (ctx->debug) {
             log_info("pack %s of type %s.\n", ctx->nameOf(&ci), ci.type.c_str(ctx));
         }
@@ -693,6 +719,7 @@ void GowinPacker::pack_iologic(void)
             if (ci.type == id_IDES8_MEM) {
                 ci.renamePort(id_ICLK, id_DQSR90);
                 check_dqs_clock(ci, id_DQSR90);
+                check_dqs_pointers(ci);
             }
             create_aux_iologic_cell(ci, ctx->id("INMODE"));
             continue;

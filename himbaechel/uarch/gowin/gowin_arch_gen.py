@@ -966,6 +966,12 @@ def create_dqs_lane_consumer(tt: TileType):
         tt.create_wire(wire, 'DQS_CLK_O')
         bel = next(bel for bel in tt.bels if bel.name == tt.strs.id(bel_name))
         tt.add_bel_pin(bel, pin, wire, PinType.INPUT)
+    input_bel = next(bel for bel in tt.bels if bel.name == tt.strs.id('IOLOGICAI'))
+    for pointer in ('RPOINT', 'WPOINT'):
+        for index in range(3):
+            wire = f'DQS_{pointer}{index}'
+            tt.create_wire(wire, 'DQS_POINTER_O')
+            tt.add_bel_pin(input_bel, f'{pointer[0]}ADDR{index}', wire, PinType.INPUT)
 
 
 def specialize_dqs_tiles(db: chipdb.Device):
@@ -991,6 +997,61 @@ def create_dqs_lane_nodes(chip: Chip, db: chipdb.Device):
             node = [NodeWire(dqs_x, dqs_y, f'DQS_{clock}')]
             node.extend(NodeWire(x, y, f'DQS_{clock}') for y, x in sorted(site.iologic_tiles))
             chip.add_node(node)
+        for pointer in ('RPOINT', 'WPOINT'):
+            endpoint_wires = {
+                'RPOINT': ('F2', 'Q2', 'F4'),
+                'WPOINT': ('F3', 'Q3', 'F5'),
+            }[pointer]
+            config_y, config_x = site.config_tile
+            for index in range(3):
+                wire = f'DQS_{pointer}{index}'
+                node = [NodeWire(dqs_x, dqs_y, wire)]
+                node.extend(NodeWire(x, y, wire) for y, x in sorted(site.iologic_tiles))
+                node.append(NodeWire(config_x, config_y, endpoint_wires[index]))
+                chip.add_node(node)
+
+
+def create_dqs_status_nodes(chip: Chip, db: chipdb.Device):
+    status_wires = {
+        'RVALID': 'Q5',
+        'RBURST': 'F6',
+        'RFLAG': 'Q6',
+        'WFLAG': 'Q7',
+    }
+    for site in getattr(db, 'dqs_sites', {}).values():
+        dqs_y, dqs_x = site.dqs_tile
+        config_y, config_x = site.config_tile
+        for status, config_wire in status_wires.items():
+            chip.add_node([
+                NodeWire(dqs_x, dqs_y, f'DQS_{status}'),
+                NodeWire(config_x, config_y, config_wire),
+            ])
+
+
+def create_dqs_control_nodes(chip: Chip, db: chipdb.Device):
+    control_wires = {
+        'RESET': 'LSR0',
+        'HOLD': 'B3',
+        'RLOADN': 'A1',
+        'RMOVE': 'A2',
+        'RDIR': 'A0',
+        'WLOADN': 'B1',
+        'WMOVE': 'B2',
+        'WDIR': 'B0',
+        **{f'READ{index}': wire for index, wire in enumerate(('A3', 'A4', 'A5', 'A7'))},
+        **{f'RCLKSEL{index}': wire for index, wire in enumerate(('C0', 'C1', 'C2'))},
+        **{f'WSTEP{index}': wire for index, wire in enumerate(
+            ('D3', 'D4', 'D5', 'D7', 'CLK2', 'LSR2', 'CE1', 'CE2')
+        )},
+    }
+    for site in getattr(db, 'dqs_sites', {}).values():
+        dqs_y, dqs_x = site.dqs_tile
+        config_y, config_x = site.config_tile
+        for control, config_wire in control_wires.items():
+            chip.add_node([
+                NodeWire(config_x, config_y, config_wire),
+                NodeWire(dqs_x, dqs_y, f'DQS_{control}'),
+            ])
 
 
 def set_wire_flags(tt: TileType, tdesc: TypeDesc):
@@ -2038,6 +2099,8 @@ def main():
     # Create nodes between tiles
     create_nodes(ch, db)
     create_dqs_lane_nodes(ch, db)
+    create_dqs_status_nodes(ch, db)
+    create_dqs_control_nodes(ch, db)
     create_extra_data(ch, db, chip_flags)
     create_timing_info(ch, db)
     ch.write_bba(args.output)
