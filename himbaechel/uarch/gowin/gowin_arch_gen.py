@@ -903,8 +903,6 @@ def dqs_pin_names(port, width):
 
 
 def dqs_wire_type(port, is_output):
-    if port in {'PCLK', 'FCLK'}:
-        return 'DQS_CLK_I'
     if port == 'DLLSTEP':
         return 'DQS_DLL_I'
     if port in {'DQSR90', 'DQSW0', 'DQSW270'}:
@@ -920,15 +918,25 @@ def create_dqs_bel(tt: TileType, db: chipdb.Device, site_key: str):
     # nextpnr represents the differential DQS pair with its active input
     # buffer on IOBB; the A-side IO location remains the metadata key.
     iob_wire = db[site.dqs_tile].bels['IOBB'].portmap['O']
+    iologic_portmap = db[site.dqs_tile].bels['IOLOGICA'].portmap
+    pclk_wire = iologic_portmap['PCLK']
+    # Match the compatibility rename used while generating IOLOGIC BELs.
+    fclk_wire = 'FCLKA'
     for port, width in DQS_INPUT_PORTS.items():
         for pin in dqs_pin_names(port, width):
             if port == 'DQSIN':
                 if not tt.has_wire(iob_wire):
                     raise ValueError(f'DQS input wire is absent at {site.dqs_tile}')
                 wire = iob_wire
+            elif port == 'PCLK':
+                wire = pclk_wire
+            elif port == 'FCLK':
+                wire = fclk_wire
             else:
                 wire = f'DQS_{pin}'
                 tt.create_wire(wire, dqs_wire_type(port, False))
+            if not tt.has_wire(wire):
+                raise ValueError(f'DQS {port} wire {wire} is absent at {site.dqs_tile}')
             tt.add_bel_pin(dqs, pin, wire, PinType.INPUT)
     for port, width in DQS_OUTPUT_PORTS.items():
         for pin in dqs_pin_names(port, width):
