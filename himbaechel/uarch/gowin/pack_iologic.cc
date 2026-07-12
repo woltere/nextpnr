@@ -86,6 +86,10 @@ bool are_iologic_compatible(CellInfo *ci_0, CellInfo *ci_1)
         return ci_1->type == id_ODDR;
     case ID_IDDRC:
         return ci_1->type == id_ODDRC;
+    case ID_OSER8_MEM:
+        return ci_1->type == id_IDES8_MEM;
+    case ID_IDES8_MEM:
+        return ci_1->type == id_OSER8_MEM;
     default:
         return false;
     }
@@ -135,6 +139,7 @@ void GowinPacker::pack_bi_output_iol(CellInfo &ci, std::vector<IdString> &nets_t
         out_mode = "ODDRX2";
         break;
     case ID_OSER8:
+    case ID_OSER8_MEM:
         out_mode = "ODDRX4";
         break;
     }
@@ -160,6 +165,7 @@ void GowinPacker::pack_bi_output_iol(CellInfo &ci, std::vector<IdString> &nets_t
     } else { // disconnect TXx ports, ignore these nets
         switch (ci.type.hash()) {
         case ID_OSER8:
+        case ID_OSER8_MEM:
             ci.disconnectPort(id_TX3);
             ci.disconnectPort(id_TX2); /* fall-through */
         case ID_OSER4:
@@ -241,6 +247,23 @@ bool GowinPacker::is_mipi_io(BelId bel)
            ctx->getBoundBelCell(bel)->params.count(id_MIPI_OBUF);
 }
 
+void GowinPacker::check_dqs_clock(CellInfo &ci, IdString clock_pin)
+{
+    NetInfo *clock_net = ci.getPort(clock_pin);
+    if (clock_net == nullptr || clock_net->driver.cell == nullptr || clock_net->driver.cell->type != id_DQS ||
+        clock_net->driver.port != clock_pin) {
+        log_error("%s of %s must be driven by the matching output of a DQS cell.\n", clock_pin.c_str(ctx),
+                  ctx->nameOf(&ci));
+    }
+    CellInfo *dqs = clock_net->driver.cell;
+    WireId source_wire = ctx->getBelPinWire(dqs->bel, clock_pin);
+    WireId sink_wire = ctx->getBelPinWire(ci.bel, clock_pin);
+    if (source_wire == WireId() || sink_wire == WireId() || source_wire != sink_wire) {
+        log_error("%s %s at %s is outside the byte lane of DQS %s at %s.\n", ci.type.c_str(ctx), ctx->nameOf(&ci),
+                  ctx->nameOfBel(ci.bel), ctx->nameOf(dqs), ctx->nameOfBel(dqs->bel));
+    }
+}
+
 CellInfo *GowinPacker::create_aux_iologic_cell(CellInfo &ci, IdString mode, bool io16, int idx)
 {
     if (ci.type.in(id_ODDR, id_ODDRC, id_OSER4, id_IDDR, id_IDDRC, id_IDES4, id_IOLOGICI_EMPTY, id_IOLOGICO_EMPTY)) {
@@ -291,6 +314,7 @@ void GowinPacker::reconnect_ides_outs(CellInfo *ci)
         }
         break;
     case ID_IDES8:
+    case ID_IDES8_MEM:
         for (int i = 0; i < 8; ++i) {
             ci->renamePort(ctx->idf("Q%d", 7 - i), dest_ports[i]);
         }
@@ -335,6 +359,7 @@ void GowinPacker::pack_ides_iol(CellInfo &ci, std::vector<IdString> &nets_to_rem
         in_mode = "IDDRX2";
         break;
     case ID_IDES8:
+    case ID_IDES8_MEM:
         in_mode = "IDDRX4";
         break;
     case ID_IDES10:
@@ -345,10 +370,14 @@ void GowinPacker::pack_ides_iol(CellInfo &ci, std::vector<IdString> &nets_to_rem
         break;
     }
     ci.setParam(ctx->id("INMODE"), in_mode);
-    // disconnect D input: it is wired internally
-    nets_to_remove.push_back(ci.getPort(in_port)->name);
-    in_iob->disconnectPort(id_O);
+    // The IOLOGIC data input is wired internally. Keep the IOB output net when
+    // the raw pad value also has fabric users (for example DDR write leveling).
+    NetInfo *in_net = ci.getPort(in_port);
     ci.disconnectPort(in_port);
+    if (in_net->users.empty()) {
+        nets_to_remove.push_back(in_net->name);
+        in_iob->disconnectPort(id_O);
+    }
     if (ci.type == id_IOLOGICI_EMPTY) {
         if (ci.attrs.count(id_HAS_REG) == 0) {
             ci.movePortTo(id_Q, in_iob, id_O);
@@ -635,8 +664,21 @@ void GowinPacker::pack_iologic(void)
         if (ctx->debug) {
             log_info("pack %s of type %s.\n", ctx->nameOf(&ci), ci.type.c_str(ctx));
         }
-        if (ci.type.in(id_ODDR, id_ODDRC, id_OSER4, id_OSER8)) {
+        if (ci.type.in(id_ODDR, id_ODDRC, id_OSER4, id_OSER8, id_OSER8_MEM)) {
             pack_bi_output_iol(ci, nets_to_remove);
+            if (ci.type == id_OSER8_MEM) {
+                std::string source =
+                        ci.params.count(id_TCLK_SOURCE) ? ci.params.at(id_TCLK_SOURCE).as_string() : "DQSW0";
+                IdString clock_pin;
+                if (source == "DQSW0")
+                    clock_pin = id_DQSW0;
+                else if (source == "DQSW270")
+                    clock_pin = id_DQSW270;
+                else
+                    log_error("OSER8_MEM %s has unsupported TCLK_SOURCE '%s'.\n", ctx->nameOf(&ci), source.c_str());
+                ci.renamePort(id_TCLK, clock_pin);
+                check_dqs_clock(ci, clock_pin);
+            }
             create_aux_iologic_cell(ci, ctx->id("OUTMODE"));
             continue;
         }
@@ -645,8 +687,13 @@ void GowinPacker::pack_iologic(void)
             create_aux_iologic_cell(ci, ctx->id("OUTMODE"));
             continue;
         }
-        if (ci.type.in(id_IDDR, id_IDDRC, id_IDES4, id_IDES8, id_IDES10, id_IVIDEO, id_IOLOGICI_EMPTY)) {
+        if (ci.type.in(id_IDDR, id_IDDRC, id_IDES4, id_IDES8, id_IDES8_MEM, id_IDES10, id_IVIDEO,
+                       id_IOLOGICI_EMPTY)) {
             pack_ides_iol(ci, nets_to_remove);
+            if (ci.type == id_IDES8_MEM) {
+                ci.renamePort(id_ICLK, id_DQSR90);
+                check_dqs_clock(ci, id_DQSR90);
+            }
             create_aux_iologic_cell(ci, ctx->id("INMODE"));
             continue;
         }

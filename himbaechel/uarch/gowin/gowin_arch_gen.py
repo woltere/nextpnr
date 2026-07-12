@@ -657,6 +657,9 @@ def create_extra_funcs(tt: TileType, db: chipdb, x: int, y: int):
         if func == 'dqs_site':
             create_dqs_bel(tt, db, desc)
             continue
+        if func == 'dqs_lane':
+            create_dqs_lane_consumer(tt)
+            continue
         if func == 'osc':
             osc_type = desc['type']
             portmap = db[y, x].bels[osc_type].portmap
@@ -944,6 +947,26 @@ def create_dqs_bel(tt: TileType, db: chipdb.Device, site_key: str):
             tt.create_wire(wire, dqs_wire_type(port, True))
             tt.add_bel_pin(dqs, pin, wire, PinType.OUTPUT)
 
+    # The serializer driving the differential DQS pad occupies IOLOGIC-B at
+    # the controller tile and uses DQSW0 directly.
+    iologic_b_output = next(
+        bel for bel in tt.bels if bel.name == tt.strs.id('IOLOGICBO')
+    )
+    tt.add_bel_pin(iologic_b_output, 'DQSW0', 'DQS_DQSW0', PinType.INPUT)
+
+
+def create_dqs_lane_consumer(tt: TileType):
+    """Add the implicit DQS-clock mux inputs of a lane-local IOLOGIC-A site."""
+    for pin, bel_name in (
+        ('DQSW0', 'IOLOGICAO'),
+        ('DQSW270', 'IOLOGICAO'),
+        ('DQSR90', 'IOLOGICAI'),
+    ):
+        wire = f'DQS_{pin}'
+        tt.create_wire(wire, 'DQS_CLK_O')
+        bel = next(bel for bel in tt.bels if bel.name == tt.strs.id(bel_name))
+        tt.add_bel_pin(bel, pin, wire, PinType.INPUT)
+
 
 def specialize_dqs_tiles(db: chipdb.Device):
     """Use the existing extra-function mechanism to avoid tile-type cloning."""
@@ -952,6 +975,22 @@ def specialize_dqs_tiles(db: chipdb.Device):
         if 'dqs_site' in funcs and funcs['dqs_site'] != site_key:
             raise ValueError(f'multiple DQS resources assigned to {site.dqs_tile}')
         funcs['dqs_site'] = site_key
+        for consumer in site.iologic_tiles:
+            consumer_funcs = db.extra_func.setdefault(consumer, {})
+            if 'dqs_lane' in consumer_funcs and consumer_funcs['dqs_lane'] != site_key:
+                raise ValueError(f'multiple DQS lanes assigned to {consumer}')
+            consumer_funcs['dqs_lane'] = site_key
+
+
+def create_dqs_lane_nodes(chip: Chip, db: chipdb.Device):
+    for site in getattr(db, 'dqs_sites', {}).values():
+        if not site.iologic_tiles:
+            continue
+        dqs_y, dqs_x = site.dqs_tile
+        for clock in ('DQSR90', 'DQSW0', 'DQSW270'):
+            node = [NodeWire(dqs_x, dqs_y, f'DQS_{clock}')]
+            node.extend(NodeWire(x, y, f'DQS_{clock}') for y, x in sorted(site.iologic_tiles))
+            chip.add_node(node)
 
 
 def set_wire_flags(tt: TileType, tdesc: TypeDesc):
@@ -1998,6 +2037,7 @@ def main():
 
     # Create nodes between tiles
     create_nodes(ch, db)
+    create_dqs_lane_nodes(ch, db)
     create_extra_data(ch, db, chip_flags)
     create_timing_info(ch, db)
     ch.write_bba(args.output)

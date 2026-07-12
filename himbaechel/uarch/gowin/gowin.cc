@@ -678,6 +678,23 @@ void GowinImpl::check_dqs_routes() const
             log_error("DQSIN net %s for %s must be the fixed, zero-PIP connection from %s.O to %s.DQSIN.\n",
                       ctx->nameOf(dqs_in), ctx->nameOf(dqs), ctx->nameOf(iob), ctx->nameOf(dqs));
         }
+
+        for (IdString clock_pin : {id_DQSR90, id_DQSW0, id_DQSW270}) {
+            const NetInfo *clock_net = dqs->getPort(clock_pin);
+            if (clock_net == nullptr)
+                continue;
+            WireId clock_wire = ctx->getBelPinWire(dqs->bel, clock_pin);
+            for (const PortRef &user : clock_net->users) {
+                if (user.port != clock_pin)
+                    continue;
+                WireId sink_wire = ctx->getNetinfoSinkWire(clock_net, user, 0);
+                if (clock_wire == WireId() || sink_wire != clock_wire || clock_net->wires.count(clock_wire) != 1 ||
+                    clock_net->wires.at(clock_wire).pip != PipId()) {
+                    log_error("DQS clock net %s must use the fixed %s byte-lane connection from %s to %s.\n",
+                              ctx->nameOf(clock_net), clock_pin.c_str(ctx), ctx->nameOf(dqs), ctx->nameOf(user.cell));
+                }
+            }
+        }
     }
 }
 

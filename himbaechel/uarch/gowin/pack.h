@@ -96,6 +96,7 @@ struct GowinPacker
     CellInfo *create_aux_iologic_cell(CellInfo &ci, IdString mode, bool io16 = false, int idx = 0);
     void reconnect_ides_outs(CellInfo *ci);
     void pack_ides_iol(CellInfo &ci, std::vector<IdString> &nets_to_remove);
+    void check_dqs_clock(CellInfo &ci, IdString clock_pin);
 
     // 16 SERDES
     void check_io16_placement(CellInfo &ci, Loc main_loc, Loc aux_off, int diff);
