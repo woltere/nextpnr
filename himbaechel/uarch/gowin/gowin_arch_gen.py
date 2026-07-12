@@ -917,7 +917,9 @@ def dqs_wire_type(port, is_output):
 def create_dqs_bel(tt: TileType, db: chipdb.Device, site_key: str):
     site = db.dqs_sites[site_key]
     dqs = tt.create_bel('DQS', 'DQS', z=DQS_Z)
-    iob_wire = db[site.dqs_tile].bels['IOBA'].portmap['O']
+    # nextpnr represents the differential DQS pair with its active input
+    # buffer on IOBB; the A-side IO location remains the metadata key.
+    iob_wire = db[site.dqs_tile].bels['IOBB'].portmap['O']
     for port, width in DQS_INPUT_PORTS.items():
         for pin in dqs_pin_names(port, width):
             if port == 'DQSIN':
@@ -937,7 +939,7 @@ def create_dqs_bel(tt: TileType, db: chipdb.Device, site_key: str):
 
 def specialize_dqs_tiles(db: chipdb.Device):
     """Use the existing extra-function mechanism to avoid tile-type cloning."""
-    for site_key, site in db.dqs_sites.items():
+    for site_key, site in getattr(db, 'dqs_sites', {}).items():
         funcs = db.extra_func.setdefault(site.dqs_tile, {})
         if 'dqs_site' in funcs and funcs['dqs_site'] != site_key:
             raise ValueError(f'multiple DQS resources assigned to {site.dqs_tile}')

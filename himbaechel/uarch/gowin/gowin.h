@@ -273,6 +273,7 @@ enum
     MIPIIBUF_Z = 302,
 
     DLLDLY_Z = 303, // : 305 reserve for 2 DLLDLYs
+    DQS_Z = 305,
 
     PINCFG_Z = 400,
 

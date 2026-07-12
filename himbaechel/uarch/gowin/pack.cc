@@ -269,6 +269,62 @@ void GowinPacker::pack_dlldly(void)
     }
 }
 
+// ===================================
+// DQS
+// ===================================
+void GowinPacker::pack_dqs(void)
+{
+    log_info("Pack DQS cells...\n");
+
+    for (auto &cell : ctx->cells) {
+        CellInfo *ci = cell.second.get();
+        if (ci->type != id_DQS)
+            continue;
+
+        gwu.remove_brackets(ci);
+        std::string dqs_mode = ci->params.count(id_DQS_MODE) ? ci->params.at(id_DQS_MODE).as_string() : "X1";
+        if (dqs_mode != "X1" && dqs_mode != "X2_DDR2" && dqs_mode != "X2_DDR3" && dqs_mode != "X4" &&
+            dqs_mode != "X2_DDR3_EXT") {
+            log_error("DQS %s has unsupported DQS_MODE '%s'.\n", ctx->nameOf(ci), dqs_mode.c_str());
+        }
+        NetInfo *dqs_in = ci->getPort(id_DQSIN);
+        if (dqs_in == nullptr || dqs_in->driver.cell == nullptr || dqs_in->driver.port != id_O ||
+            !dqs_in->driver.cell->type.in(id_IBUF, id_IOBUF)) {
+            log_error("DQSIN of %s must be driven by an input I/O buffer.\n", ctx->nameOf(ci));
+        }
+
+        CellInfo *iob = dqs_in->driver.cell;
+        if (iob->bel == BelId()) {
+            log_error("DQSIN input buffer %s is not placed.\n", ctx->nameOf(iob));
+        }
+        Loc io_loc = ctx->getBelLocation(iob->bel);
+        if (io_loc.z != BelZ::IOBB_Z) {
+            log_error("DQSIN input buffer %s must use the B side of its differential I/O pair.\n", ctx->nameOf(iob));
+        }
+        BelId dqs_bel = ctx->getBelByLocation(Loc(io_loc.x, io_loc.y, BelZ::DQS_Z));
+        if (dqs_bel == BelId() || ctx->getBelType(dqs_bel) != id_DQS) {
+            log_error("Input buffer %s at %s is not associated with a characterized DQS resource.\n",
+                      ctx->nameOf(iob), ctx->nameOfBel(iob->bel));
+        }
+
+        if (ci->attrs.count(id_BEL)) {
+            BelId requested = ctx->getBelByNameStr(ci->attrs.at(id_BEL).as_string());
+            if (requested == BelId() || requested != dqs_bel) {
+                log_error("DQS %s is constrained to %s but DQSIN requires %s.\n", ctx->nameOf(ci),
+                          ci->attrs.at(id_BEL).as_string().c_str(), ctx->nameOfBel(dqs_bel));
+            }
+            ci->unsetAttr(id_BEL);
+        }
+        if (!ctx->checkBelAvail(dqs_bel)) {
+            log_error("DQS resource %s required by %s is already occupied by %s.\n", ctx->nameOfBel(dqs_bel),
+                      ctx->nameOf(ci), ctx->nameOf(ctx->getBoundBelCell(dqs_bel)));
+        }
+        ctx->bindBel(dqs_bel, ci, PlaceStrength::STRENGTH_LOCKED);
+        log_info("  bound %s to %s from input buffer %s at %s\n", ctx->nameOf(ci), ctx->nameOfBel(dqs_bel),
+                 ctx->nameOf(iob), ctx->nameOfBel(iob->bel));
+    }
+}
+
 // =========================================
 // Create entry points to the clock system
 // =========================================
@@ -553,6 +609,9 @@ void GowinPacker::run(void)
     ctx->check();
 
     pack_diff_iobs();
+    ctx->check();
+
+    pack_dqs();
     ctx->check();
 
     pack_io_regs();
