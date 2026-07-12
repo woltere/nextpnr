@@ -86,6 +86,9 @@ struct GowinImpl : HimbaechelAPI
     // If there is an unused LUT adjacent to FF, use it
     void create_passthrough_luts(void);
 
+    // Check dedicated connections whose source and sink BEL pins share one wire.
+    void check_dqs_routes() const;
+
     // Remember HCLK sections that have been reserved to route HCLK signals
     std::set<BelId> routing_reserved_hclk_sections;
 
@@ -653,8 +656,35 @@ void GowinImpl::postPlace()
 
 void GowinImpl::preRoute() { gowin_route_globals(ctx); }
 
+void GowinImpl::check_dqs_routes() const
+{
+    for (auto &cell : ctx->cells) {
+        CellInfo *dqs = cell.second.get();
+        if (dqs->type != id_DQS)
+            continue;
+
+        const NetInfo *dqs_in = dqs->getPort(id_DQSIN);
+        NPNR_ASSERT(dqs_in != nullptr && dqs_in->driver.cell != nullptr);
+        CellInfo *iob = dqs_in->driver.cell;
+        WireId iob_wire = ctx->getBelPinWire(iob->bel, id_O);
+        WireId dqs_wire = ctx->getBelPinWire(dqs->bel, id_DQSIN);
+        PortRef dqs_port = {dqs, id_DQSIN};
+        WireId source_wire = ctx->getNetinfoSourceWire(dqs_in);
+        WireId sink_wire = ctx->getNetinfoSinkWire(dqs_in, dqs_port, 0);
+
+        if (iob_wire == WireId() || dqs_wire == WireId() || iob_wire != dqs_wire || source_wire != iob_wire ||
+            sink_wire != dqs_wire || dqs_in->wires.size() != 1 || dqs_in->wires.count(iob_wire) != 1 ||
+            dqs_in->wires.at(iob_wire).pip != PipId()) {
+            log_error("DQSIN net %s for %s must be the fixed, zero-PIP connection from %s.O to %s.DQSIN.\n",
+                      ctx->nameOf(dqs_in), ctx->nameOf(dqs), ctx->nameOf(iob), ctx->nameOf(dqs));
+        }
+    }
+}
+
 void GowinImpl::postRoute()
 {
+    check_dqs_routes();
+
     std::set<IdString> visited_hclk_users;
 
     for (auto &cell : ctx->cells) {
