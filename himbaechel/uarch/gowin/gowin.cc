@@ -82,6 +82,7 @@ struct GowinImpl : HimbaechelAPI
     };
     std::vector<GowinCellInfo> fast_cell_info;
     void assign_cell_info();
+    void reset_fast_logic_cells(bool restore_bound_cells);
 
     // If there is an unused LUT adjacent to FF, use it
     void create_passthrough_luts(void);
@@ -196,6 +197,7 @@ void GowinImpl::init(Context *ctx)
     HimbaechelAPI::init(ctx);
 
     gwu.init(ctx);
+    reset_fast_logic_cells(false);
 
     const ArchArgs &args = ctx->args;
 
@@ -620,10 +622,8 @@ void GowinImpl::place_constrained_hclk_cells()
     }
 }
 
-void GowinImpl::prePlace()
+void GowinImpl::reset_fast_logic_cells(bool restore_bound_cells)
 {
-    place_constrained_hclk_cells();
-    assign_cell_info();
     fast_logic_cell.reset(ctx->getGridDimX(), ctx->getGridDimY());
     for (auto bel : ctx->getBels()) {
         if (ctx->getBelType(bel) == id_LUT4) {
@@ -631,6 +631,26 @@ void GowinImpl::prePlace()
             fast_logic_cell.at(loc.x, loc.y).resize(37);
         }
     }
+    if (!restore_bound_cells)
+        return;
+    for (auto bel : ctx->getBels()) {
+        CellInfo *cell = ctx->getBoundBelCell(bel);
+        if (cell == nullptr)
+            continue;
+        IdString bel_type = ctx->getBelType(bel);
+        if (!bel_type.in(id_LUT4, id_DFF, id_ALU, id_RAM16SDP4, id_MUX2_LUT5, id_MUX2_LUT6, id_MUX2_LUT7,
+                         id_MUX2_LUT8))
+            continue;
+        Loc loc = ctx->getBelLocation(bel);
+        fast_logic_cell.at(loc.x, loc.y).at(loc.z) = cell;
+    }
+}
+
+void GowinImpl::prePlace()
+{
+    place_constrained_hclk_cells();
+    assign_cell_info();
+    reset_fast_logic_cells(true);
 }
 
 void GowinImpl::postPlace()
