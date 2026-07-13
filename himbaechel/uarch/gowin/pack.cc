@@ -162,6 +162,21 @@ void GowinPacker::pack_pll(void)
         if (ci.type.in(id_rPLL, id_PLLVR, id_PLLA)) {
             gwu.remove_brackets(&ci);
 
+            if (ci.attrs.count(id_BEL)) {
+                BelId requested = ctx->getBelByNameStr(ci.attrs.at(id_BEL).as_string());
+                if (requested == BelId() || !ctx->isValidBelForCellType(ci.type, requested)) {
+                    log_error("PLL %s has invalid BEL constraint '%s'.\n", ctx->nameOf(&ci),
+                              ci.attrs.at(id_BEL).as_string().c_str());
+                }
+                ci.unsetAttr(id_BEL);
+                if (!ctx->checkBelAvail(requested)) {
+                    log_error("PLL resource %s required by %s is already occupied by %s.\n", ctx->nameOfBel(requested),
+                              ctx->nameOf(&ci), ctx->nameOf(ctx->getBoundBelCell(requested)));
+                }
+                used_pll_bels.insert(requested);
+                ctx->bindBel(requested, &ci, PlaceStrength::STRENGTH_LOCKED);
+            }
+
             // If CLKIN is connected to a special pin, then it makes sense
             // to try to place the PLL so that it uses a direct connection
             // to this pin.

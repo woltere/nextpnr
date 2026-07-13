@@ -72,6 +72,25 @@ struct GowinCstReader
         return BelId();
     }
 
+    BelId getConstrainedPLLBel(std::smatch match, int maxX, int maxY)
+    {
+        bool left = match[2].str() == "L";
+        bool top = std::stoi(match[3]) == 0;
+        BelId result;
+        for (auto bel : ctx->getBelsInBucket(ctx->getBelBucketForCellType(id_rPLL))) {
+            if (ctx->getBelType(bel) != id_rPLL)
+                continue;
+            Loc loc = ctx->getBelLocation(bel);
+            if ((loc.x < maxX / 2) != left || (loc.y < maxY / 2) != top)
+                continue;
+            if (result != BelId())
+                log_error("Multiple PLL BELs found for PLL_%s[%s]\n", match[2].str().c_str(),
+                          match[3].str().c_str());
+            result = bel;
+        }
+        return result;
+    }
+
     bool run(void)
     {
         pool<std::pair<IdString, IdStringList>> constrained_cells;
@@ -95,6 +114,8 @@ struct GowinCstReader
                     std::regex("INS_LOC +\"([^\"]+)\" +R([0-9]+)C([0-9]+)\\[([0-9])\\]\\[([AB])\\] *;.*[\\s\\S]*");
             std::regex hclkre =
                     std::regex("INS_LOC +\"([^\"]+)\" +(TOP|RIGHT|BOTTOM|LEFT)SIDE\\[([0,1])\\] *;*[\\s\\S]*");
+            std::regex pllre =
+                    std::regex("INS_LOC +\"([^\"]+)\" +PLL_([LR])\\[([01])\\] *;*[\\s\\S]*");
             std::regex clockre = std::regex("CLOCK_LOC +\"([^\"]+)\" +BUF([GS])(\\[([0-7])\\])?[^;]*;.*[\\s\\S]*");
             std::regex adcre = std::regex("USE_ADC_SRC +bus([0-9]) +IO([TRBL])([0-9]+) *;.*[\\s\\S]*");
             std::smatch match, match_attr, match_pinloc;
@@ -107,6 +128,7 @@ struct GowinCstReader
                 insloc,
                 clock,
                 hclk,
+                pll,
                 adc
             } cst_type;
 
@@ -131,13 +153,17 @@ struct GowinCstReader
                                 if (std::regex_match(line, match, hclkre)) {
                                     cst_type = hclk;
                                 } else {
-                                    if (std::regex_match(line, match, adcre)) {
-                                        cst_type = adc;
+                                    if (std::regex_match(line, match, pllre)) {
+                                        cst_type = pll;
                                     } else {
-                                        if ((!line.empty()) && (line.rfind("//", 0) == std::string::npos)) {
-                                            log_warning("Invalid constraint: %s\n", line.c_str());
+                                        if (std::regex_match(line, match, adcre)) {
+                                            cst_type = adc;
+                                        } else {
+                                            if ((!line.empty()) && (line.rfind("//", 0) == std::string::npos)) {
+                                                log_warning("Invalid constraint: %s\n", line.c_str());
+                                            }
+                                            continue;
                                         }
-                                        continue;
                                     }
                                 }
                             }
@@ -147,6 +173,12 @@ struct GowinCstReader
 
                 IdString net = ctx->id(match[1]);
                 auto it = ctx->cells.find(net);
+                if (cst_type == pll && it == ctx->cells.end()) {
+                    std::string normalized_name = match[1].str();
+                    boost::replace_all(normalized_name, "/", ".");
+                    net = ctx->id(normalized_name);
+                    it = ctx->cells.find(net);
+                }
                 if (cst_type != clock && cst_type != adc && it == ctx->cells.end()) {
                     log_info("Cell %s not found\n", net.c_str(ctx));
                     continue;
@@ -268,6 +300,19 @@ struct GowinCstReader
                         log_error("No Bel of type CLKDIV found at constrained location %sSIDE[%s]\n",
                                   match[2].str().c_str(), match[3].str().c_str());
                     }
+                } break;
+                case pll: {
+                    if (it->second->type != id_rPLL) {
+                        log_error("Unsupported or invalid cell type %s for PLL constraint\n",
+                                  it->second->type.c_str(ctx));
+                    }
+                    BelId pll_bel = getConstrainedPLLBel(match, ctx->getGridDimX(), ctx->getGridDimY());
+                    if (pll_bel == BelId()) {
+                        log_error("No PLL BEL found at constrained location PLL_%s[%s]\n", match[2].str().c_str(),
+                                  match[3].str().c_str());
+                    }
+                    it->second->setAttr(id_BEL, ctx->getBelName(pll_bel).str(ctx));
+                    debug_cell(it->second->name, ctx->getBelName(pll_bel));
                 } break;
                 default: { // IO_PORT attr=value
                     std::string attr_val = match[2];
