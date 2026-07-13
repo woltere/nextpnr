@@ -5,7 +5,7 @@
 
 NEXTPNR_NAMESPACE_BEGIN
 
-void gowin_route_globals(Context *ctx);
+void gowin_route_globals(Context *ctx, const dict<WireId, NetInfo *> &reserved_wires = {});
 
 NEXTPNR_NAMESPACE_END
 

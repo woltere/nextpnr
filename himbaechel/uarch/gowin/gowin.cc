@@ -83,6 +83,7 @@ struct GowinImpl : HimbaechelAPI
     std::vector<GowinCellInfo> fast_cell_info;
     void assign_cell_info();
     void reset_fast_logic_cells(bool restore_bound_cells);
+    dict<WireId, NetInfo *> collect_dqs_control_sinks();
 
     // If there is an unused LUT adjacent to FF, use it
     void create_passthrough_luts(void);
@@ -674,7 +675,43 @@ void GowinImpl::postPlace()
     create_passthrough_luts();
 }
 
-void GowinImpl::preRoute() { gowin_route_globals(ctx); }
+dict<WireId, NetInfo *> GowinImpl::collect_dqs_control_sinks()
+{
+    std::set<IdString> control_pins;
+    for (const char *pin : {"HOLD", "RESET", "RLOADN", "RMOVE", "RDIR", "WLOADN", "WMOVE", "WDIR"})
+        control_pins.insert(ctx->id(pin));
+    for (int index = 0; index < 8; ++index)
+        control_pins.insert(ctx->idf("WSTEP%d", index));
+    for (int index = 0; index < 4; ++index)
+        control_pins.insert(ctx->idf("READ%d", index));
+    for (int index = 0; index < 3; ++index)
+        control_pins.insert(ctx->idf("RCLKSEL%d", index));
+
+    dict<WireId, NetInfo *> reserved_wires;
+    for (auto &cell : ctx->cells) {
+        CellInfo *dqs = cell.second.get();
+        if (dqs->type != id_DQS || dqs->bel == BelId())
+            continue;
+        for (IdString pin : control_pins) {
+            NetInfo *net = dqs->getPort(pin);
+            if (net == nullptr)
+                continue;
+            WireId wire = ctx->getBelPinWire(dqs->bel, pin);
+            NPNR_ASSERT(wire != WireId());
+            auto inserted = reserved_wires.emplace(wire, net);
+            NPNR_ASSERT(inserted.second || inserted.first->second == net);
+        }
+    }
+    return reserved_wires;
+}
+
+void GowinImpl::preRoute()
+{
+    // DQS fabric-control pins alias ordinary routing wires in their remote
+    // configuration tile. Keep the segmented-net pre-router from consuming
+    // active sink nodes, then let the general router connect them normally.
+    gowin_route_globals(ctx, collect_dqs_control_sinks());
+}
 
 void GowinImpl::check_dqs_routes() const
 {

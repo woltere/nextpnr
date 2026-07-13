@@ -37,8 +37,21 @@ struct GowinGlobalRouter
 {
     Context *ctx;
     GowinUtils gwu;
+    const dict<WireId, NetInfo *> &reserved_wires;
 
-    GowinGlobalRouter(Context *ctx) : ctx(ctx) { gwu.init(ctx); };
+    GowinGlobalRouter(Context *ctx, const dict<WireId, NetInfo *> &reserved_wires)
+            : ctx(ctx), reserved_wires(reserved_wires)
+    {
+        gwu.init(ctx);
+    };
+
+    bool wire_available_for(WireId wire, const NetInfo *net) const
+    {
+        auto reservation = reserved_wires.find(wire);
+        if (reservation != reserved_wires.end() && reservation->second != net)
+            return false;
+        return ctx->checkWireAvail(wire) || ctx->getBoundWireNet(wire) == net;
+    }
 
     bool global_pip_available(PipId pip) const { return gwu.is_global_pip(pip) || ctx->checkPipAvail(pip); };
 
@@ -180,6 +193,13 @@ struct GowinGlobalRouter
             return true;
         }
 
+        // The destination is the only wire inserted into the backwards
+        // search without first passing the ordinary availability check.
+        // Respect an existing reservation instead of finding a path that
+        // will later assert when its final PIP is bound.
+        if (!wire_available_for(dst, net))
+            return false;
+
         visit.push(dst);
         backtrace[dst] = PipId();
 
@@ -196,7 +216,7 @@ struct GowinGlobalRouter
                 }
                 WireId prev = ctx->getPipSrcWire(pip);
                 // Ditto for the upstream wire
-                if (!ctx->checkWireAvail(prev) && ctx->getBoundWireNet(prev) != net) {
+                if (!wire_available_for(prev, net)) {
                     continue;
                 }
                 // Skip already visited wires
@@ -1025,6 +1045,15 @@ struct GowinGlobalRouter
         for (auto const &net_seg : sorted_nets) {
             IdString net = net_seg.second;
             NetInfo *ni = ctx->nets.at(net).get();
+            auto choose_available_gate = [&](WireId first, WireId second) {
+                for (WireId candidate : {first, second}) {
+                    if (candidate != WireId() && wire_available_for(candidate, ni))
+                        return candidate;
+                }
+                // Preserve the normal failure path when neither gate is
+                // available; step 3 will reject the occupied destination.
+                return first != WireId() ? first : second;
+            };
             Loc src_loc = get_port_loc(ni->driver);
             if (ctx->debug) {
                 log_info("net:%s, src:(%d, %d)\n", ctx->nameOf(ni), src_loc.y, src_loc.x);
@@ -1048,15 +1077,11 @@ struct GowinGlobalRouter
                 if (top_to_src <= bottom_to_src) {
                     WireId gate_wire1;
                     gwu.get_segment_top_gate_wires(s_i, gate_wire, gate_wire1);
-                    if (gate_wire == WireId()) {
-                        gate_wire = gate_wire1;
-                    }
+                    gate_wire = choose_available_gate(gate_wire, gate_wire1);
                     if (gate_wire == WireId()) {
                         // This segment has no top gate wires, so we use one of the bottom ones.
                         gwu.get_segment_bottom_gate_wires(s_i, gate_wire, gate_wire1);
-                        if (gate_wire == WireId()) {
-                            gate_wire = gate_wire1;
-                        }
+                        gate_wire = choose_available_gate(gate_wire, gate_wire1);
                         tb_wire = bottom_seg_wire;
                         wire_to_isolate = top_seg_wire;
                         NPNR_ASSERT(gate_wire != WireId()); // Completely isolated segment. The chip base is damaged.
@@ -1066,15 +1091,11 @@ struct GowinGlobalRouter
                     tb_wire = bottom_seg_wire;
                     wire_to_isolate = top_seg_wire;
                     gwu.get_segment_bottom_gate_wires(s_i, gate_wire, gate_wire1);
-                    if (gate_wire == WireId()) {
-                        gate_wire = gate_wire1;
-                    }
+                    gate_wire = choose_available_gate(gate_wire, gate_wire1);
                     if (gate_wire == WireId()) {
                         // This segment has no top gate wires, so we use one of the bottom ones.
                         gwu.get_segment_top_gate_wires(s_i, gate_wire, gate_wire1);
-                        if (gate_wire == WireId()) {
-                            gate_wire = gate_wire1;
-                        }
+                        gate_wire = choose_available_gate(gate_wire, gate_wire1);
                         tb_wire = top_seg_wire;
                         wire_to_isolate = WireId();
                         NPNR_ASSERT(gate_wire != WireId()); // Completely isolated segment. The chip base is damaged.
@@ -1376,9 +1397,9 @@ struct GowinGlobalRouter
     }
 };
 
-void gowin_route_globals(Context *ctx)
+void gowin_route_globals(Context *ctx, const dict<WireId, NetInfo *> &reserved_wires)
 {
-    GowinGlobalRouter router(ctx);
+    GowinGlobalRouter router(ctx, reserved_wires);
     router.run();
 }
 
