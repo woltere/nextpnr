@@ -80,6 +80,7 @@ MIPIIBUF_Z  = 302
 
 DLLDLY_Z    = 303 # : 305 reserve for 2 DLLDLYs
 DQS_Z       = 305
+DLL_Z       = 306
 
 PINCFG_Z    = 400
 ADC_Z       = 401
@@ -660,6 +661,9 @@ def create_extra_funcs(tt: TileType, db: chipdb, x: int, y: int):
         if func == 'dqs_lane':
             create_dqs_lane_consumer(tt)
             continue
+        if func == 'dll_site':
+            create_dll_bel(tt)
+            continue
         if func == 'osc':
             osc_type = desc['type']
             portmap = db[y, x].bels[osc_type].portmap
@@ -898,6 +902,32 @@ DQS_OUTPUT_PORTS = {
     'WFLAG': 1,
 }
 
+DLL_INPUT_PORTS = {
+    'CLKIN': 'CLK0',
+    'STOP': 'D0',
+    'UPDNCNTL': 'C0',
+    'RESET': 'LSR0',
+}
+
+DLL_OUTPUT_PORTS = {
+    'LOCK': 'Q6',
+    **{f'STEP{index}': f'F{index}' for index in range(4)},
+    **{f'STEP{index}': f'Q{index - 4}' for index in range(4, 8)},
+}
+
+
+def create_dll_bel(tt: TileType):
+    dll = tt.create_bel('DLL', 'DLL', z=DLL_Z)
+    for pin, wire in DLL_INPUT_PORTS.items():
+        if not tt.has_wire(wire):
+            wire_type = 'TILE_CLK' if pin == 'CLKIN' else 'DLL_I'
+            tt.create_wire(wire, wire_type)
+        tt.add_bel_pin(dll, pin, wire, PinType.INPUT)
+    for pin, wire in DLL_OUTPUT_PORTS.items():
+        if not tt.has_wire(wire):
+            tt.create_wire(wire, 'DLL_O')
+        tt.add_bel_pin(dll, pin, wire, PinType.OUTPUT)
+
 
 def dqs_pin_names(port, width):
     if width == 1:
@@ -988,6 +1018,15 @@ def specialize_dqs_tiles(db: chipdb.Device):
             consumer_funcs['dqs_lane'] = site_key
 
 
+def specialize_dll_tiles(db: chipdb.Device):
+    """Specialize only DLL resources backed by characterized metadata."""
+    for site_key, site in getattr(db, 'dll_sites', {}).items():
+        funcs = db.extra_func.setdefault(site.dll_tile, {})
+        if 'dll_site' in funcs and funcs['dll_site'] != site_key:
+            raise ValueError(f'multiple DLL resources assigned to {site.dll_tile}')
+        funcs['dll_site'] = site_key
+
+
 def create_dqs_lane_nodes(chip: Chip, db: chipdb.Device):
     for site in getattr(db, 'dqs_sites', {}).values():
         if not site.iologic_tiles:
@@ -1052,6 +1091,20 @@ def create_dqs_control_nodes(chip: Chip, db: chipdb.Device):
                 NodeWire(config_x, config_y, config_wire),
                 NodeWire(dqs_x, dqs_y, f'DQS_{control}'),
             ])
+
+
+def create_dllstep_nodes(chip: Chip, db: chipdb.Device):
+    step_wires = tuple(DLL_OUTPUT_PORTS[f'STEP{index}'] for index in range(8))
+    for dll_site in getattr(db, 'dll_sites', {}).values():
+        dll_y, dll_x = dll_site.dll_tile
+        dqs_sites = [db.dqs_sites[key] for key in sorted(dll_site.dqs_sites)]
+        for index, step_wire in enumerate(step_wires):
+            node = [NodeWire(dll_x, dll_y, step_wire)]
+            node.extend(
+                NodeWire(site.dqs_tile[1], site.dqs_tile[0], f'DQS_DLLSTEP{index}')
+                for site in dqs_sites
+            )
+            chip.add_node(node)
 
 
 def set_wire_flags(tt: TileType, tdesc: TypeDesc):
@@ -2074,6 +2127,7 @@ def main():
     # sources, place them at X0Y0.
     check_place_VCC_GND(db)
     specialize_dqs_tiles(db)
+    specialize_dll_tiles(db)
 
     # Setup tile grid
     for x in range(X):
@@ -2101,6 +2155,7 @@ def main():
     create_dqs_lane_nodes(ch, db)
     create_dqs_status_nodes(ch, db)
     create_dqs_control_nodes(ch, db)
+    create_dllstep_nodes(ch, db)
     create_extra_data(ch, db, chip_flags)
     create_timing_info(ch, db)
     ch.write_bba(args.output)

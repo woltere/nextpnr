@@ -696,6 +696,26 @@ void GowinImpl::check_dqs_routes() const
             }
         }
 
+        for (int index = 0; index < 8; ++index) {
+            IdString dqs_pin = ctx->idf("DLLSTEP%d", index);
+            IdString step_pin = ctx->idf("STEP%d", index);
+            const NetInfo *step_net = dqs->getPort(dqs_pin);
+            NPNR_ASSERT(step_net != nullptr && step_net->driver.cell != nullptr);
+            CellInfo *dll = step_net->driver.cell;
+            WireId dll_wire = ctx->getBelPinWire(dll->bel, step_pin);
+            WireId dqs_wire = ctx->getBelPinWire(dqs->bel, dqs_pin);
+            PortRef dqs_port = {dqs, dqs_pin};
+            WireId source_wire = ctx->getNetinfoSourceWire(step_net);
+            WireId sink_wire = ctx->getNetinfoSinkWire(step_net, dqs_port, 0);
+            if (dll->type != id_DLL || step_net->driver.port != step_pin || dll_wire == WireId() ||
+                dll_wire != dqs_wire || source_wire != dll_wire || sink_wire != dqs_wire ||
+                step_net->wires.count(dll_wire) != 1 || step_net->wires.at(dll_wire).pip != PipId()) {
+                log_error("DLLSTEP net %s must use fixed matching %s-to-%s connection from %s to %s.\n",
+                          ctx->nameOf(step_net), step_pin.c_str(ctx), dqs_pin.c_str(ctx), ctx->nameOf(dll),
+                          ctx->nameOf(dqs));
+            }
+        }
+
         for (const std::pair<const char *, const char *> &pointer :
              {std::make_pair("RPOINT", "RADDR"), std::make_pair("WPOINT", "WADDR")}) {
             for (int index = 0; index < 3; ++index) {

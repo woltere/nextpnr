@@ -276,6 +276,7 @@ enum
 
     DLLDLY_Z = 303, // : 305 reserve for 2 DLLDLYs
     DQS_Z = 305,
+    DLL_Z = 306,
 
     PINCFG_Z = 400,
 

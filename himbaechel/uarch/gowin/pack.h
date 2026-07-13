@@ -28,6 +28,7 @@ struct GowinPacker
     void pack_iodelay(void);
     void pack_iologic(void);
     void pack_dqs(void);
+    void pack_dll(void);
 
     // 16 SERDES
     void pack_io16(void);

@@ -325,6 +325,129 @@ void GowinPacker::pack_dqs(void)
     }
 }
 
+// ===================================
+// DLL
+// ===================================
+void GowinPacker::pack_dll(void)
+{
+    log_info("Pack DLL cells...\n");
+
+    for (auto &cell : ctx->cells) {
+        CellInfo *ci = cell.second.get();
+        if (ci->type != id_DLL)
+            continue;
+
+        gwu.remove_brackets(ci);
+        for (IdString parameter : {id_DLL_FORCE, id_DIV_SEL}) {
+            if (!ci->params.count(parameter))
+                continue;
+            const Property &value = ci->params.at(parameter);
+            if (value.is_string || (value.as_int64() != 0 && value.as_int64() != 1)) {
+                log_error("DLL %s has unsupported %s value '%s'.\n", ctx->nameOf(ci), parameter.c_str(ctx),
+                          value.to_string().c_str());
+            }
+        }
+        std::string codescal = ci->params.count(id_CODESCAL) ? ci->params.at(id_CODESCAL).as_string() : "000";
+        if (codescal.size() != 3 || codescal.find_first_not_of("01") != std::string::npos) {
+            log_error("DLL %s has unsupported CODESCAL '%s'.\n", ctx->nameOf(ci), codescal.c_str());
+        }
+        std::string scal_en = ci->params.count(id_SCAL_EN) ? ci->params.at(id_SCAL_EN).as_string() : "true";
+        if (scal_en != "true" && scal_en != "false") {
+            log_error("DLL %s has unsupported SCAL_EN '%s'.\n", ctx->nameOf(ci), scal_en.c_str());
+        }
+    }
+
+    // A DQS consumer selects its characterized DLL through the fixed STEP node.
+    for (auto &cell : ctx->cells) {
+        CellInfo *dqs = cell.second.get();
+        if (dqs->type != id_DQS)
+            continue;
+
+        CellInfo *dll = nullptr;
+        BelId required_bel;
+        for (int index = 0; index < 8; ++index) {
+            IdString dqs_pin = ctx->idf("DLLSTEP%d", index);
+            IdString step_pin = ctx->idf("STEP%d", index);
+            NetInfo *step_net = dqs->getPort(dqs_pin);
+            if (step_net == nullptr || step_net->driver.cell == nullptr || step_net->driver.cell->type != id_DLL ||
+                step_net->driver.port != step_pin) {
+                log_error("%s of DQS %s must be driven by matching %s of one DLL.\n", dqs_pin.c_str(ctx),
+                          ctx->nameOf(dqs), step_pin.c_str(ctx));
+            }
+            if (dll == nullptr)
+                dll = step_net->driver.cell;
+            else if (dll != step_net->driver.cell)
+                log_error("All DLLSTEP bits of DQS %s must be driven by one DLL.\n", ctx->nameOf(dqs));
+
+            WireId dqs_wire = ctx->getBelPinWire(dqs->bel, dqs_pin);
+            BelId bit_bel;
+            for (BelId candidate : ctx->getBels()) {
+                if (ctx->getBelType(candidate) != id_DLL)
+                    continue;
+                if (ctx->getBelPinWire(candidate, step_pin) != dqs_wire)
+                    continue;
+                if (bit_bel != BelId())
+                    log_error("DQS %s has ambiguous DLL association for %s.\n", ctx->nameOf(dqs), dqs_pin.c_str(ctx));
+                bit_bel = candidate;
+            }
+            if (bit_bel == BelId()) {
+                log_error("DQS %s has no characterized DLL association for %s.\n", ctx->nameOf(dqs),
+                          dqs_pin.c_str(ctx));
+            }
+            if (required_bel == BelId())
+                required_bel = bit_bel;
+            else if (required_bel != bit_bel)
+                log_error("DQS %s DLLSTEP bits do not resolve to one DLL BEL.\n", ctx->nameOf(dqs));
+        }
+
+        if (dll->attrs.count(id_BEL)) {
+            BelId requested = ctx->getBelByNameStr(dll->attrs.at(id_BEL).as_string());
+            if (requested == BelId() || requested != required_bel) {
+                log_error("DLL %s is constrained to %s but DQS %s requires %s.\n", ctx->nameOf(dll),
+                          dll->attrs.at(id_BEL).as_string().c_str(), ctx->nameOf(dqs),
+                          ctx->nameOfBel(required_bel));
+            }
+            dll->unsetAttr(id_BEL);
+        }
+        if (dll->bel != BelId() && dll->bel != required_bel) {
+            log_error("DLL %s is already bound to %s but DQS %s requires %s.\n", ctx->nameOf(dll),
+                      ctx->nameOfBel(dll->bel), ctx->nameOf(dqs), ctx->nameOfBel(required_bel));
+        }
+        if (dll->bel == BelId()) {
+            if (!ctx->checkBelAvail(required_bel)) {
+                log_error("DLL resource %s required by %s is occupied by %s.\n", ctx->nameOfBel(required_bel),
+                          ctx->nameOf(dqs), ctx->nameOf(ctx->getBoundBelCell(required_bel)));
+            }
+            ctx->bindBel(required_bel, dll, PlaceStrength::STRENGTH_LOCKED);
+            log_info("  bound %s to %s from DQS %s\n", ctx->nameOf(dll), ctx->nameOfBel(required_bel),
+                     ctx->nameOf(dqs));
+        }
+    }
+
+    // One standalone DLL reproducibly uses the canonical top-left resource.
+    for (auto &cell : ctx->cells) {
+        CellInfo *dll = cell.second.get();
+        if (dll->type != id_DLL || dll->bel != BelId())
+            continue;
+        BelId requested;
+        if (dll->attrs.count(id_BEL)) {
+            requested = ctx->getBelByNameStr(dll->attrs.at(id_BEL).as_string());
+            if (requested == BelId() || ctx->getBelType(requested) != id_DLL) {
+                log_error("DLL %s has invalid BEL constraint '%s'.\n", ctx->nameOf(dll),
+                          dll->attrs.at(id_BEL).as_string().c_str());
+            }
+            dll->unsetAttr(id_BEL);
+        } else {
+            requested = ctx->getBelByNameStr("X0Y0/DLL");
+        }
+        if (requested == BelId() || !ctx->checkBelAvail(requested)) {
+            log_error("Canonical DLL resource for standalone %s is unavailable.\n", ctx->nameOf(dll));
+        }
+        ctx->bindBel(requested, dll, PlaceStrength::STRENGTH_LOCKED);
+        log_info("  bound standalone %s to %s\n", ctx->nameOf(dll), ctx->nameOfBel(requested));
+    }
+}
+
 // =========================================
 // Create entry points to the clock system
 // =========================================
@@ -612,6 +735,9 @@ void GowinPacker::run(void)
     ctx->check();
 
     pack_dqs();
+    ctx->check();
+
+    pack_dll();
     ctx->check();
 
     pack_io_regs();
