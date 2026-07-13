@@ -121,6 +121,15 @@ void GowinPacker::pack_bi_output_iol(CellInfo &ci, std::vector<IdString> &nets_t
     }
     // mark IOB as used by IOLOGIC
     out_iob->setParam(id_IOLOGIC_IOB, 1);
+    // Yosys can retain an IOBUF for an inout top-level port even when the pad
+    // input has no users. Preserve the logical input direction before the
+    // implicit IOLOGIC data and enable connections are disconnected below.
+    // An input IOLOGIC packed first has already established that the input is
+    // physically used, so do not overwrite its result.
+    if (!out_iob->params.count(id_INPUT_USED)) {
+        NetInfo *input_net = out_iob->getPort(id_O);
+        out_iob->setParam(id_INPUT_USED, input_net != nullptr && !input_net->users.empty());
+    }
     check_iologic_placement(ci, ctx->getBelLocation(iob_bel),
                             out_iob->params.count(id_DIFF_TYPE) || out_iob->params.count(id_MIPI_OBUF));
 
@@ -362,6 +371,7 @@ void GowinPacker::pack_ides_iol(CellInfo &ci, std::vector<IdString> &nets_to_rem
     }
     // mark IOB as used by IOLOGIC
     in_iob->setParam(id_IOLOGIC_IOB, 1);
+    in_iob->setParam(id_INPUT_USED, 1);
     check_iologic_placement(ci, ctx->getBelLocation(iob_bel),
                             in_iob->params.count(id_DIFF_TYPE) || in_iob->params.count(id_MIPI_IBUF));
 
