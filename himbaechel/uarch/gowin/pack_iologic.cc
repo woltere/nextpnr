@@ -66,7 +66,7 @@ void GowinPacker::check_iologic_placement(CellInfo &ci, Loc iob_loc, int diff /*
         return;
     }
     BelId l_bel = ctx->getBelByLocation(Loc(iob_loc.x, iob_loc.y, BelZ::IOBA_Z + 1 - (iob_loc.z - BelZ::IOBA_Z)));
-    if (!ctx->checkBelAvail(l_bel)) {
+    if (!ctx->checkBelAvail(l_bel) && !can_share_aux_iologic_iob(ci, l_bel)) {
         log_error("Can't place %s at %s because it's already taken by %s\n", ctx->nameOf(&ci), ctx->nameOfBel(l_bel),
                   ctx->nameOf(ctx->getBoundBelCell(l_bel)));
     }
@@ -249,6 +249,12 @@ BelId GowinPacker::get_aux_iologic_bel(const CellInfo &ci)
     return ctx->getBelByLocation(gwu.get_pair_iologic_bel(ctx->getBelLocation(ci.bel)));
 }
 
+bool GowinPacker::can_share_aux_iologic_iob(const CellInfo &ci, BelId bel)
+{
+    CellInfo *iob = ctx->getBoundBelCell(bel);
+    return ci.type.in(id_OSER8, id_OSER8_MEM) && iob != nullptr && iob->type == id_IBUF;
+}
+
 bool GowinPacker::is_diff_io(BelId bel) { return ctx->getBoundBelCell(bel)->params.count(id_DIFF_TYPE) != 0; }
 bool GowinPacker::is_mipi_io(BelId bel)
 {
@@ -306,7 +312,7 @@ CellInfo *GowinPacker::create_aux_iologic_cell(CellInfo &ci, IdString mode, bool
     BelId bel = get_aux_iologic_bel(ci);
     BelId io_bel = gwu.get_io_bel_from_iologic(bel);
     if (!ctx->checkBelAvail(io_bel)) {
-        if (!(is_diff_io(io_bel) || is_mipi_io(io_bel))) {
+        if (!(is_diff_io(io_bel) || is_mipi_io(io_bel) || can_share_aux_iologic_iob(ci, io_bel))) {
             log_error("Can't place %s at %s because of a conflict with another IO %s\n", ctx->nameOf(&ci),
                       ctx->nameOfBel(bel), ctx->nameOf(ctx->getBoundBelCell(io_bel)));
         }

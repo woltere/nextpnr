@@ -92,6 +92,7 @@ struct GowinPacker
     void pack_bi_output_iol(CellInfo &ci, std::vector<IdString> &nets_to_remove);
     void pack_single_output_iol(CellInfo &ci, std::vector<IdString> &nets_to_remove);
     BelId get_aux_iologic_bel(const CellInfo &ci);
+    bool can_share_aux_iologic_iob(const CellInfo &ci, BelId bel);
     bool is_diff_io(BelId bel);
     bool is_mipi_io(BelId bel);
     CellInfo *create_aux_iologic_cell(CellInfo &ci, IdString mode, bool io16 = false, int idx = 0);
